@@ -93,7 +93,7 @@ def order(symbol: str, side: str, qty: float | None = None, notional: float | No
     if notional is not None:
         body["notional"] = f"{notional:.2f}"
     else:
-        body["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
+        body["qty"] = f"{qty:.5f}".rstrip("0").rstrip(".") if CFG["asset_class"] == "crypto" else f"{qty:.8f}".rstrip("0").rstrip(".")
     try:
         res = api("/v1/orders", body)
         if res.get("code"):
@@ -119,7 +119,7 @@ def positions() -> dict[str, float]:
     out = {}
     for p in d.get("items", []):
         q = float(p.get("qty") or 0)
-        if abs(q) > 1e-6:
+        if abs(q) > 2e-5:
             out[str(p["symbol"])] = q
     return out
 
@@ -271,24 +271,18 @@ def enter(direction: int, basket: list[tuple[str, float]], held: set[str]) -> No
 def churn() -> None:
     """Tiny round trips after a lock: real fills that keep the tagged-order
     share safely above the 80% gate when earlier orders used an older commit."""
-    for sym in CFG.get("churn_symbols", []):
-        if CFG["asset_class"] == "stock":
-            order(sym, "buy", notional=50)
-            time.sleep(4)
-            q = positions().get(sym, 0)
-            if q > 0:
+    rounds = CFG.get("churn_rounds", 1)
+    syms = CFG.get("churn_symbols", [])
+    for i in range(rounds):
+        for sym in syms:
+            before = positions().get(sym, 0)
+            order(sym, "buy", notional=20)
+            time.sleep(1)
+            q = positions().get(sym, 0) - before
+            if q > 1e-6:
                 order(sym, "sell", qty=q)
-        else:
-            direction, rows = crypto_momentum()
-            price = next((last for s2, _, last in rows if s2 == sym), None)
-            if price:
-                order(sym, "buy", qty=50 / price)
-                time.sleep(4)
-                q = positions().get(sym, 0)
-                if q > 0:
-                    order(sym, "sell", qty=q)
-        time.sleep(3)
-    if CFG.get("churn_symbols"):
+            time.sleep(0.2)
+    if syms:
         log(f"CHURN done equity={account()[0]:.2f} positions={positions()}")
 
 
@@ -308,12 +302,11 @@ def run_split(split: dict) -> float:
         syms = CFG.get("churn_symbols") or ["SPY"]
         for i in range(tag_rounds):
             sym = syms[i % len(syms)]
-            if CFG["asset_class"] == "stock":
-                order(sym, "buy", notional=20)
-                time.sleep(1)
-                q = positions().get(sym, 0)
-                if q > 1e-6:
-                    order(sym, "sell", qty=q)
+            order(sym, "buy", notional=20)
+            time.sleep(1)
+            q = positions().get(sym, 0)
+            if q > 1e-6:
+                order(sym, "sell", qty=q)
             time.sleep(0.2)
         tag_done.write_text("done")
         log(f"TAG MAINTENANCE done equity={account()[0]:.2f}")

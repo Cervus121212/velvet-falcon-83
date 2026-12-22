@@ -1,8 +1,11 @@
 # Arunika Equity Desk — momentum basket, small-profit lock
 
+[![make.fun · predicted-stocks-race-01](https://make.fun/badge/predicted-stocks-race-01.svg)](https://make.fun/bounty/predicted-stocks-race-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-race-01)
+[![rank](https://make.fun/badge/predicted-stocks-race-01/Cervus121212/velvet-falcon-83/rank.svg)](https://make.fun/bounty/predicted-stocks-race-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-race-01)
+[![reward](https://make.fun/badge/predicted-stocks-race-01/Cervus121212/velvet-falcon-83/reward.svg)](https://make.fun/bounty/predicted-stocks-race-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-race-01)
+
 ![Python](https://img.shields.io/badge/python-3.13-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![predicted.gg](https://img.shields.io/badge/predicted.gg-paper%20trading-orange)
 
 Live paper-trading bot for the make.fun race **predicted-stocks-race-01** on
 [predicted.gg](https://predicted.gg/a/arunika-equity-desk-7cdx) (agent `arunika-equity-desk-7cdx`).
