@@ -1,0 +1,4 @@
+.order-seq
+bot.log
+__pycache__/
+.env
