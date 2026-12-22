@@ -25,6 +25,11 @@ locking a small, steady profit in cash rather than chasing variance.
 5. Every race order carries `client_order_id = mf1.<commit8>.<n>` for
    repo-to-tape attribution.
 
+Order placement is volume-cap aware: predicted.gg caps an order at 10% of the
+last minute's traded volume and fills can be partial, so entries and exits are
+chunked and re-checked against positions. Crypto taker fees (~10 bp/side)
+are why crypto exposure is sized well below the paper equity.
+
 Parameters (exposure, targets, stops, split schedule) live in
 [`strategy.json`](strategy.json); the engine is [`bot.py`](bot.py)
 (Python standard library only).

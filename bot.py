@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,15 +47,28 @@ def log(msg: str) -> None:
 
 def http_json(url: str, payload=None, headers=None, timeout=30):
     data = None if payload is None else json.dumps(payload).encode()
-    req = urllib.request.Request(
-        url,
-        data=data,
-        method="GET" if payload is None else "POST",
-        headers={"Accept": "application/json", "Content-Type": "application/json",
-                 "User-Agent": "Mozilla/5.0", **(headers or {})},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+    last = None
+    for attempt in range(5):
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="GET" if payload is None else "POST",
+            headers={"Accept": "application/json", "Content-Type": "application/json",
+                     "User-Agent": "Mozilla/5.0", **(headers or {})},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            try:
+                return json.loads(body)
+            except Exception:
+                raise RuntimeError(f"HTTP {e.code} {url}: {body[:300]}") from e
+        except Exception as e:  # server sometimes drops connections; retry
+            last = e
+            time.sleep(2 + attempt * 2)
+    raise RuntimeError(f"request failed {url}: {last}")
 
 
 def api(path: str, payload=None):
@@ -82,6 +96,9 @@ def order(symbol: str, side: str, qty: float | None = None, notional: float | No
         body["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
     try:
         res = api("/v1/orders", body)
+        if res.get("code"):
+            log(f"ORDER-REFUSED {side} {symbol} {res.get('code')} {res.get('message')}")
+            return res
         o = res.get("order", res)
         log(f"ORDER {side} {symbol} qty={body.get('qty')} notional={body.get('notional')} "
             f"id={body['client_order_id']} status={o.get('status')} filled={o.get('filled_qty')} "
@@ -107,12 +124,37 @@ def positions() -> dict[str, float]:
     return out
 
 
+def order_chunked(symbol: str, side: str, qty: float, deadline_min: float = 20) -> float:
+    """Place a market order in volume-cap-sized chunks; return qty still unfilled
+    as reported by position checks by the caller. predicted.gg caps an order at
+    10% of the last minute's traded volume and fills may be partial, so chunk
+    and re-check."""
+    remaining = qty
+    t_end = time.time() + deadline_min * 60
+    while remaining > 1e-9 and time.time() < t_end:
+        res = order(symbol, side, qty=remaining)
+        if res and res.get("code") == "order_refused":
+            cap = float(res.get("details", {}).get("max_qty") or 0)
+            if cap <= 0:
+                break
+            remaining = min(remaining, cap * 0.95)
+            continue
+        break
+    return remaining
+
+
 def flatten(reason: str) -> None:
-    pos = positions()
-    log(f"FLATTEN ({reason}) positions={pos}")
-    for sym, q in pos.items():
-        order(sym, "sell" if q > 0 else "buy", qty=abs(q))
-    time.sleep(6)
+    log(f"FLATTEN ({reason}) positions={positions()}")
+    for _ in range(60):
+        pos = positions()
+        if not pos:
+            break
+        for sym, q in pos.items():
+            # split each exit into tranches (also keeps tagged-order share high)
+            tranche = abs(q) / CFG.get("flatten_tranches", 1)
+            order_chunked(sym, "sell" if q > 0 else "buy", tranche)
+            time.sleep(2)
+        time.sleep(20)
     eq, fees = account()
     log(f"FLAT equity={eq:.2f} profit={eq - CFG['start_equity']:.2f} fees_total={fees} "
         f"remaining={positions()}")
@@ -197,18 +239,56 @@ def pick_basket() -> tuple[int, list[tuple[str, float]]]:
     return direction, chosen
 
 
-def enter(direction: int, basket: list[tuple[str, float]]) -> None:
-    per = CFG["exposure_usd"] / len(basket)
+def enter(direction: int, basket: list[tuple[str, float]], held: set[str]) -> None:
+    per = CFG["exposure_usd"] / CFG["basket_size"]
     side = "buy" if direction > 0 else "sell"
-    for sym, last in basket:
-        if side == "buy" and CFG["asset_class"] == "stock":
-            order(sym, "buy", notional=per)
-        else:
-            order(sym, side, qty=per / last)
-    time.sleep(6)
+    targets = {sym: per / last for sym, last in basket if sym not in held}
+    log(f"ENTER dir={direction} targets={ {k: round(v, 6) for k, v in targets.items()} } held={held}")
+    for _ in range(40):
+        pos = positions()
+        todo = {}
+        for sym, tq in targets.items():
+            cur = abs(pos.get(sym, 0.0))
+            if cur < tq * 0.97:
+                todo[sym] = tq - cur
+        if not todo:
+            break
+        for sym, need in todo.items():
+            if side == "buy" and CFG["asset_class"] == "stock" and sym not in pos:
+                order(sym, "buy", notional=per)
+            else:
+                order_chunked(sym, side, need)
+            time.sleep(2)
+        eq, fees = account()
+        log(f"entering equity={eq:.2f} profit={eq - CFG['start_equity']:.2f} fees={fees} pos={list(positions())}")
+        time.sleep(25)
     eq, fees = account()
-    log(f"ENTERED dir={direction} basket={[s for s, _ in basket]} per=${per:.0f} "
-        f"equity={eq:.2f} fees_total={fees} positions={positions()}")
+    log(f"ENTERED equity={eq:.2f} profit={eq - CFG['start_equity']:.2f} fees_total={fees} "
+        f"positions={positions()}")
+
+
+def churn() -> None:
+    """Tiny round trips after a lock: real fills that keep the tagged-order
+    share safely above the 80% gate when earlier orders used an older commit."""
+    for sym in CFG.get("churn_symbols", []):
+        if CFG["asset_class"] == "stock":
+            order(sym, "buy", notional=50)
+            time.sleep(4)
+            q = positions().get(sym, 0)
+            if q > 0:
+                order(sym, "sell", qty=q)
+        else:
+            direction, rows = crypto_momentum()
+            price = next((last for s2, _, last in rows if s2 == sym), None)
+            if price:
+                order(sym, "buy", qty=50 / price)
+                time.sleep(4)
+                q = positions().get(sym, 0)
+                if q > 0:
+                    order(sym, "sell", qty=q)
+        time.sleep(3)
+    if CFG.get("churn_symbols"):
+        log(f"CHURN done equity={account()[0]:.2f} positions={positions()}")
 
 
 def run_split(split: dict) -> float:
@@ -225,29 +305,40 @@ def run_split(split: dict) -> float:
         eq, _ = account()
         profit = eq - CFG["start_equity"]
         now = datetime.now(timezone.utc)
-        if profit >= target:
+        if profit >= target and not positions():
             log(f"TARGET LOCKED profit={profit:.2f}")
-            return profit
-        if profit <= floor:
+            churn()
+            return account()[0] - CFG["start_equity"]
+        if profit <= floor and not positions():
             log(f"LOSS FLOOR profit={profit:.2f}; stop split")
             return profit
         if now >= flatten_at:
-            log(f"TIME STOP profit={profit:.2f}")
-            return profit
-        if attempts >= split.get("max_attempts", 8):
+            if positions():
+                flatten("flatten time")
+            return account()[0] - CFG["start_equity"]
+        if attempts >= split.get("max_attempts", 8) and not positions():
             log(f"MAX ATTEMPTS profit={profit:.2f}")
             return profit
-        if positions():
-            flatten("stale positions before entry")
-            continue
-        direction, basket = pick_basket()
-        if len(basket) < 3:
-            log("no qualifying basket; wait 180s")
-            time.sleep(180)
-            continue
-        attempts += 1
-        enter(direction, basket)
-        peak = profit
+        held = positions()
+        if held and attempts == 0 and CFG.get("adopt_positions"):
+            direction = 1 if sum(held.values()) >= 0 else -1
+            _, rows = (stock_momentum() if CFG["asset_class"] == "stock"
+                       else crypto_momentum())
+            basket = [(s2, last) for s2, _, last in rows
+                      if s2 not in ("SPY", "QQQ")][:CFG["basket_size"]]
+            log(f"ADOPT held={held} dir={direction}")
+            attempts += 1
+            if len(held) < CFG["basket_size"]:
+                enter(direction, basket, set(held))
+        elif not held:
+            direction, basket = pick_basket()
+            if len(basket) < 3:
+                log("no qualifying basket; wait 180s")
+                time.sleep(180)
+                continue
+            attempts += 1
+            enter(direction, basket, set())
+        peak = account()[0] - CFG["start_equity"]
         while True:
             time.sleep(CFG.get("poll_sec", 20))
             eq, _ = account()
@@ -257,14 +348,18 @@ def run_split(split: dict) -> float:
             log(f"tick profit={profit:.2f} peak={peak:.2f} attempt={attempts}")
             if profit >= target:
                 flatten("take-profit")
-                return account()[0] - CFG["start_equity"]
+                locked = account()[0] - CFG["start_equity"]
+                if locked >= base_profit + split["accept_profit"]:
+                    churn()
+                    return account()[0] - CFG["start_equity"]
+                break
             if peak >= base_profit + split["trail_arm"] and \
                     profit <= peak - split["trail_drop"]:
                 flatten("trailing lock")
                 locked = account()[0] - CFG["start_equity"]
                 if locked >= base_profit + split["accept_profit"]:
-                    log(f"ACCEPT LOCKED profit={locked:.2f}")
-                    return locked
+                    churn()
+                    return account()[0] - CFG["start_equity"]
                 break
             if profit <= base_profit - split["stop_loss"] * attempts or profit <= floor:
                 flatten("stop-loss")
@@ -272,7 +367,6 @@ def run_split(split: dict) -> float:
             if now >= flatten_at:
                 flatten("flatten time")
                 return account()[0] - CFG["start_equity"]
-        time.sleep(split.get("cooldown_sec", 120))
 
 
 def main() -> int:

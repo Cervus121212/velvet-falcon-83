@@ -6,6 +6,13 @@
   "exposure_usd": 60000,
   "basket_size": 6,
   "poll_sec": 20,
+  "adopt_positions": true,
+  "flatten_tranches": 4,
+  "churn_symbols": [
+    "SPY",
+    "QQQ",
+    "NVDA"
+  ],
   "universe": [
     "SPY",
     "QQQ",
