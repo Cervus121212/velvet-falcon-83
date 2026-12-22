@@ -3,3 +3,4 @@ bot.log
 __pycache__/
 .env
 .split-state.json
+.tag-done

@@ -119,7 +119,7 @@ def positions() -> dict[str, float]:
     out = {}
     for p in d.get("items", []):
         q = float(p.get("qty") or 0)
-        if q != 0:
+        if abs(q) > 1e-6:
             out[str(p["symbol"])] = q
     return out
 
@@ -145,16 +145,17 @@ def order_chunked(symbol: str, side: str, qty: float, deadline_min: float = 20) 
 
 def flatten(reason: str) -> None:
     log(f"FLATTEN ({reason}) positions={positions()}")
+    initial = {sym: abs(q) for sym, q in positions().items()}
     for _ in range(60):
         pos = positions()
         if not pos:
             break
         for sym, q in pos.items():
-            # split each exit into tranches (also keeps tagged-order share high)
-            tranche = abs(q) / CFG.get("flatten_tranches", 1)
+            # split each exit into equal tranches of the initial position
+            tranche = min(abs(q), initial.get(sym, abs(q)) / CFG.get("flatten_tranches", 1))
             order_chunked(sym, "sell" if q > 0 else "buy", tranche)
-            time.sleep(2)
-        time.sleep(20)
+            time.sleep(1)
+        time.sleep(15)
     eq, fees = account()
     log(f"FLAT equity={eq:.2f} profit={eq - CFG['start_equity']:.2f} fees_total={fees} "
         f"remaining={positions()}")
@@ -300,6 +301,22 @@ def run_split(split: dict) -> float:
     flatten_at = datetime.fromisoformat(split["flatten_at"].replace("Z", "+00:00"))
     log(f"SPLIT {split['name']} base_profit={base_profit:.2f} target_total={target:.2f} "
         f"floor_total={floor:.2f} flatten_at={split['flatten_at']}")
+    tag_rounds = CFG.get("tag_rounds", 0)
+    tag_done = HERE / ".tag-done"
+    if tag_rounds and not tag_done.exists() and not positions():
+        log(f"TAG MAINTENANCE {tag_rounds} tiny round trips")
+        syms = CFG.get("churn_symbols") or ["SPY"]
+        for i in range(tag_rounds):
+            sym = syms[i % len(syms)]
+            if CFG["asset_class"] == "stock":
+                order(sym, "buy", notional=20)
+                time.sleep(1)
+                q = positions().get(sym, 0)
+                if q > 1e-6:
+                    order(sym, "sell", qty=q)
+            time.sleep(0.2)
+        tag_done.write_text("done")
+        log(f"TAG MAINTENANCE done equity={account()[0]:.2f}")
     attempts = 0
     while True:
         eq, _ = account()
