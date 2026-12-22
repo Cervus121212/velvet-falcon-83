@@ -295,8 +295,8 @@ def run_split(split: dict) -> float:
     """Trade one split; return final total profit vs start_equity."""
     start_eq, _ = account()
     base_profit = start_eq - CFG["start_equity"]
-    target = base_profit + split["target_profit"]
-    floor = base_profit - split["max_loss"]
+    target = split.get("absolute_target", base_profit + split["target_profit"])
+    floor = split.get("absolute_floor", base_profit - split["max_loss"])
     flatten_at = datetime.fromisoformat(split["flatten_at"].replace("Z", "+00:00"))
     log(f"SPLIT {split['name']} base_profit={base_profit:.2f} target_total={target:.2f} "
         f"floor_total={floor:.2f} flatten_at={split['flatten_at']}")
@@ -349,15 +349,15 @@ def run_split(split: dict) -> float:
             if profit >= target:
                 flatten("take-profit")
                 locked = account()[0] - CFG["start_equity"]
-                if locked >= base_profit + split["accept_profit"]:
+                if locked >= split.get("absolute_accept", base_profit + split["accept_profit"]):
                     churn()
                     return account()[0] - CFG["start_equity"]
                 break
-            if peak >= base_profit + split["trail_arm"] and \
+            if peak >= split.get("absolute_trail_arm", base_profit + split["trail_arm"]) and \
                     profit <= peak - split["trail_drop"]:
                 flatten("trailing lock")
                 locked = account()[0] - CFG["start_equity"]
-                if locked >= base_profit + split["accept_profit"]:
+                if locked >= split.get("absolute_accept", base_profit + split["accept_profit"]):
                     churn()
                     return account()[0] - CFG["start_equity"]
                 break
