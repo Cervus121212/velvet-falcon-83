@@ -48,7 +48,7 @@ def log(msg: str) -> None:
 def http_json(url: str, payload=None, headers=None, timeout=30):
     data = None if payload is None else json.dumps(payload).encode()
     last = None
-    for attempt in range(5):
+    for attempt in range(8):
         req = urllib.request.Request(
             url,
             data=data,
@@ -371,17 +371,30 @@ def run_split(split: dict) -> float:
 
 def main() -> int:
     log(f"BOT START race={CFG['race']} asset_class={CFG['asset_class']} commit8={COMMIT8}")
+    state_file = HERE / ".split-state.json"
+    done = set(json.loads(state_file.read_text())) if state_file.exists() else set()
     for split in CFG["splits"]:
+        if split["name"] in done:
+            log(f"split {split['name']} already done; skip")
+            continue
         wait_until = split.get("starts_at")
         if wait_until:
             t = datetime.fromisoformat(wait_until.replace("Z", "+00:00"))
             while datetime.now(timezone.utc) < t:
                 log(f"waiting for split {split['name']} until {wait_until}")
                 time.sleep(min(600, max(5, (t - datetime.now(timezone.utc)).total_seconds())))
-        profit = run_split(split)
+        while True:  # supervisor: API drops connections; adopt and resume
+            try:
+                profit = run_split(split)
+                break
+            except Exception as e:
+                log(f"SPLIT ERROR {e}; resume in 30s")
+                time.sleep(30)
         if positions():
             flatten("end of split")
             profit = account()[0] - CFG["start_equity"]
+        done.add(split["name"])
+        state_file.write_text(json.dumps(sorted(done)))
         log(f"SPLIT DONE {split['name']} total_profit={profit:.2f}")
         if profit < CFG.get("continue_if_profit_above", -1e9):
             log("profit below continue threshold; stop bot")
